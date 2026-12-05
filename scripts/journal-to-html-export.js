@@ -997,16 +997,69 @@ async function cleanPageHtml(rawHtml, context) {
 // --- FOLDER COLLECTION & EXPORT EXECUTION ---
 
 /**
+ * Safely extracts a Foundry document's numeric `sort` value.
+ * @param {object} doc
+ * @returns {number}
+ */
+function getSortValue(doc) {
+    return Number.isFinite(doc?.sort) ? doc.sort : 0;
+}
+
+/**
  * Sorts sibling Foundry documents (folders or journals) to match the parent folder's sorting mode.
  * @param {Array} items
  * @param {Folder|null} parentFolder
  * @returns {Array}
  */
 function sortByFoundryOrder(items, parentFolder = null) {
-    if (parentFolder?.sorting === "a") {
+    const sortingMode = parentFolder ? parentFolder.sorting : game.journal?.sortingMode;
+    if (sortingMode === "a") {
         return [...items].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
     }
-    return [...items].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
+    return [...items].sort((a, b) => getSortValue(a) - getSortValue(b));
+}
+
+/**
+ * Returns a journal's pages in Foundry's sidebar display order.
+ * Note: `journal.pages.contents` is an EmbeddedCollection array in raw `_source` insertion order,
+ * NOT sorted by `page.sort`. When a Foundry v13/v14 journal defines `JournalEntryCategory` groups,
+ * pages are ordered by category `sort` first (uncategorized last) and then ascending by `page.sort`.
+ * @param {JournalEntry} journal
+ * @returns {JournalEntryPage[]}
+ */
+function getSortedJournalPages(journal) {
+    const pages = Array.isArray(journal.pages?.contents)
+        ? [...journal.pages.contents]
+        : Array.from(journal.pages?.values?.() ?? []);
+
+    if (pages.length <= 1) return pages;
+
+    const categories = Array.isArray(journal.categories?.contents)
+        ? [...journal.categories.contents]
+        : Array.from(journal.categories?.values?.() ?? []);
+
+    if (categories.length === 0) {
+        return pages.sort((a, b) => getSortValue(a) - getSortValue(b));
+    }
+
+    const sortedCategories = categories.sort((a, b) => getSortValue(a) - getSortValue(b));
+    const categoryRank = new Map();
+    sortedCategories.forEach((cat, idx) => {
+        const catId = cat?.id ?? cat?._id;
+        if (catId) categoryRank.set(catId, idx);
+    });
+    const uncategorizedRank = sortedCategories.length;
+
+    return pages.sort((a, b) => {
+        const rawCatA = a?.category;
+        const rawCatB = b?.category;
+        const catIdA = typeof rawCatA === "string" ? rawCatA : (rawCatA?.id ?? rawCatA?._id ?? null);
+        const catIdB = typeof rawCatB === "string" ? rawCatB : (rawCatB?.id ?? rawCatB?._id ?? null);
+        const rankA = (catIdA && categoryRank.has(catIdA)) ? categoryRank.get(catIdA) : uncategorizedRank;
+        const rankB = (catIdB && categoryRank.has(catIdB)) ? categoryRank.get(catIdB) : uncategorizedRank;
+        if (rankA !== rankB) return rankA - rankB;
+        return getSortValue(a) - getSortValue(b);
+    });
 }
 
 /**
@@ -1103,10 +1156,7 @@ async function runJournalExport(folderId, options) {
         for (const journal of section.journals) {
             const entryName = journal.name || "Untitled Journal Entry";
             const entryId = `entry-${journal.id}`;
-            // Preserve Foundry's exact native journal page order (journal.pages.contents)
-            const sortedPages = Array.isArray(journal.pages?.contents)
-                ? [...journal.pages.contents]
-                : Array.from(journal.pages?.values?.() ?? []).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
+            const sortedPages = getSortedJournalPages(journal);
 
             let journalPagesHtml = "";
             let exportedPageCountForEntry = 0;
