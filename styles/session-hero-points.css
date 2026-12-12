@@ -329,3 +329,24 @@
     color: #4b4a44;
     text-align: center;
 }
+
+/* --- Session Hero Points Chat Card (Theme-Adaptive) --- */
+.shpm-chat-card {
+    border: 1px solid rgba(128, 128, 128, 0.45);
+    border-radius: 5px;
+    padding: 8px;
+    background: rgba(128, 128, 128, 0.08);
+}
+
+.shpm-chat-title {
+    display: block;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.35);
+    padding-bottom: 4px;
+    margin-bottom: 6px;
+}
+
+.shpm-chat-list {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 0.9em;
+}

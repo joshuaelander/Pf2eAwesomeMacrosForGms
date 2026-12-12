@@ -75,13 +75,38 @@ function savePreferences(prefs) {
 }
 
 /**
- * Determines whether an actor is a PC / party-aligned candidate.
+ * Returns the set of Actor IDs belonging to the active PF2e Party (`game.actors.party.members`),
+ * or null if no active Party exists.
+ * @returns {Set<string>|null}
+ */
+function getActivePartyMemberIds() {
+    const activeParty = game.actors.party;
+    if (!activeParty?.members) return null;
+    const ids = new Set();
+    for (const member of Array.from(activeParty.members)) {
+        if (member?.id && !["party", "loot", "hazard", "vehicle"].includes(member.type)) {
+            ids.add(member.id);
+        }
+    }
+    return ids;
+}
+
+/**
+ * Determines whether an actor (or token's base actor) belongs to the active PF2e Party.
+ * Only falls back to alliance/character heuristics when no active PF2e Party exists.
  * @param {Actor|null|undefined} actor
+ * @param {Set<string>|null} [activePartyIds]
+ * @param {string|null} [baseActorId]
  * @returns {boolean}
  */
-function isPartyActor(actor) {
+function isPartyActor(actor, activePartyIds = getActivePartyMemberIds(), baseActorId = null) {
     if (!actor) return false;
     if (["party", "loot", "hazard", "vehicle"].includes(actor.type)) return false;
+
+    if (activePartyIds !== null) {
+        return activePartyIds.has(actor.id) || (baseActorId ? activePartyIds.has(baseActorId) : false);
+    }
+
     return (
         actor.type === "character" ||
         actor.alliance === "party" ||
@@ -183,30 +208,30 @@ function gatherCandidates(presetState = null) {
         };
     }
 
-    const sceneTokens = canvas?.ready ? (canvas.tokens?.placeables ?? []) : [];
-    const scenePartyTokens = sceneTokens.filter((t) => isPartyActor(t.actor));
+    const activePartyIds = getActivePartyMemberIds();
+    const isSelectableToken = (t) => Boolean(t?.actor && !["party", "loot", "hazard", "vehicle"].includes(t.actor.type));
+    const isActivePartyToken = (t) => isPartyActor(t?.actor, activePartyIds, t?.document?.actorId ?? null);
 
-    const controlledAll = (canvas?.tokens?.controlled ?? []).filter(
-        (t) => t.actor && !["party", "loot", "hazard", "vehicle"].includes(t.actor.type)
-    );
-    const controlledParty = controlledAll.filter((t) => isPartyActor(t.actor));
-    const targetedParty = Array.from(game.user.targets ?? []).filter((t) => isPartyActor(t.actor));
+    const sceneTokens = canvas?.ready ? (canvas.tokens?.placeables ?? []) : [];
+    const scenePartyTokens = sceneTokens.filter(isActivePartyToken);
+
+    const controlledAll = (canvas?.tokens?.controlled ?? []).filter(isSelectableToken);
+    const controlledParty = controlledAll.filter(isActivePartyToken);
+    const targetedAll = Array.from(game.user.targets ?? []).filter(isSelectableToken);
 
     let primaryTokens = [];
     let sourceLabel = "";
     let explicitlyChosen = false;
 
-    if (controlledParty.length >= 2) {
-        primaryTokens = controlledParty;
-        sourceLabel = `${controlledParty.length} selected PC tokens`;
-        explicitlyChosen = true;
-    } else if (controlledAll.length >= 2 && controlledParty.length === 0) {
+    if (controlledAll.length >= 2) {
         primaryTokens = controlledAll;
-        sourceLabel = `${controlledAll.length} selected tokens`;
+        sourceLabel = controlledParty.length === controlledAll.length
+            ? `${controlledAll.length} selected party tokens`
+            : `${controlledAll.length} selected tokens`;
         explicitlyChosen = true;
-    } else if (targetedParty.length >= 2) {
-        primaryTokens = targetedParty;
-        sourceLabel = `${targetedParty.length} targeted PC tokens`;
+    } else if (targetedAll.length >= 2) {
+        primaryTokens = targetedAll;
+        sourceLabel = `${targetedAll.length} targeted tokens`;
         explicitlyChosen = true;
     } else if (scenePartyTokens.length > 0) {
         primaryTokens = scenePartyTokens;
@@ -239,13 +264,12 @@ function gatherCandidates(presetState = null) {
         return { candidates, extraCandidates, sourceLabel };
     }
 
-    // Fallback: no tokens on canvas, pull from Party / Character actors
+    // Fallback: no party tokens on canvas, pull from the active PF2e Party
     let fallbackActors = [];
-    if (game.actors.party?.members?.size) {
-        fallbackActors = Array.from(game.actors.party.members).filter((a) => isPartyActor(a));
-    }
-    if (fallbackActors.length === 0) {
-        fallbackActors = game.actors.filter((a) => isPartyActor(a));
+    if (game.actors.party?.members) {
+        fallbackActors = Array.from(game.actors.party.members).filter((a) => isPartyActor(a, activePartyIds));
+    } else {
+        fallbackActors = game.actors.filter((a) => isPartyActor(a, null));
     }
 
     if (fallbackActors.length === 0) {
@@ -375,16 +399,16 @@ async function executeWeightedRoll(candidates, options) {
         .map((entry) => {
             const isWinner = entry.key === winner.key;
             const rowStyle = isWinner
-                ? "background: rgba(0, 0, 0, 0.08); border-left: 3px solid #191813; font-weight: bold;"
+                ? "background: rgba(128, 128, 128, 0.16); border-left: 3px solid currentColor; font-weight: bold;"
                 : "border-left: 3px solid transparent; opacity: 0.85;";
             return `
                 <div style="display: flex; align-items: center; justify-content: space-between; padding: 3px 6px; margin-bottom: 2px; border-radius: 3px; font-size: 0.88em; ${rowStyle}">
                     <span style="display: flex; align-items: center; gap: 6px; min-width: 0;">
-                        <img src="${escapeHtml(entry.img)}" width="20" height="20" style="border-radius: 3px; border: 1px solid rgba(0,0,0,0.25); object-fit: cover; flex-shrink: 0;" />
+                        <img src="${escapeHtml(entry.img)}" width="20" height="20" style="border-radius: 3px; border: 1px solid rgba(128, 128, 128, 0.45); object-fit: cover; flex-shrink: 0;" />
                         <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(entry.name)}</span>
                     </span>
                     <span style="white-space: nowrap; font-variant-numeric: tabular-nums; margin-left: 8px;">
-                        w:${entry.weight} · ${formatPercent(entry.chancePct)} <span style="opacity: 0.7;">[${entry.rangeLabel}]</span>
+                        w:${entry.weight} · ${formatPercent(entry.chancePct)} <span style="opacity: 0.75;">[${entry.rangeLabel}]</span>
                     </span>
                 </div>
             `;
@@ -394,22 +418,22 @@ async function executeWeightedRoll(candidates, options) {
     const canTargetOnScene = Boolean(winner.tokenId && canvas?.tokens?.get(winner.tokenId));
 
     const content = `
-        <div class="wdr-chat-card" style="font-family: 'Signika', sans-serif; border: 1px solid #7a7971; border-radius: 6px; padding: 8px; background: rgba(0, 0, 0, 0.04); color: #191813;">
-            <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #b5b3a4; padding-bottom: 4px; margin-bottom: 8px;">
-                <strong style="color: #191813; font-size: 1.05em;">
+        <div class="wdr-chat-card" style="border: 1px solid rgba(128, 128, 128, 0.45); border-radius: 6px; padding: 8px; background: rgba(128, 128, 128, 0.08);">
+            <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(128, 128, 128, 0.35); padding-bottom: 4px; margin-bottom: 8px;">
+                <strong style="font-size: 1.05em;">
                     <i class="fas fa-crosshairs"></i> Weighted Target Roll
                 </strong>
-                <span style="font-size: 0.85em; font-weight: bold; padding: 1px 7px; border-radius: 10px; background: rgba(0, 0, 0, 0.08); border: 1px solid #7a7971; color: #191813;">
+                <span style="font-size: 0.85em; font-weight: bold; padding: 1px 7px; border-radius: 10px; background: rgba(128, 128, 128, 0.14); border: 1px solid rgba(128, 128, 128, 0.45);">
                     1d${dieSides} = ${rolledValue}
                 </span>
             </div>
 
-            <div style="display: flex; align-items: center; gap: 10px; padding: 6px 8px; margin-bottom: 8px; border-radius: 5px; background: rgba(255, 255, 255, 0.45); border: 1px solid #7a7971;">
-                <img src="${escapeHtml(winner.img)}" width="36" height="36" style="border-radius: 4px; border: 1px solid #7a7971; object-fit: cover; flex-shrink: 0;" />
+            <div style="display: flex; align-items: center; gap: 10px; padding: 6px 8px; margin-bottom: 8px; border-radius: 5px; background: rgba(128, 128, 128, 0.14); border: 1px solid rgba(128, 128, 128, 0.45);">
+                <img src="${escapeHtml(winner.img)}" width="36" height="36" style="border-radius: 4px; border: 1px solid rgba(128, 128, 128, 0.45); object-fit: cover; flex-shrink: 0;" />
                 <div style="min-width: 0; flex: 1;">
-                    <div style="font-size: 0.78em; text-transform: uppercase; letter-spacing: 0.04em; color: #4b4a44;">Selected Target</div>
-                    <div style="font-size: 1.15em; font-weight: bold; color: #191813; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(winner.name)}</div>
-                    <div style="font-size: 0.82em; color: #4b4a44;">
+                    <div style="font-size: 0.78em; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.78;">Selected Target</div>
+                    <div style="font-size: 1.15em; font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(winner.name)}</div>
+                    <div style="font-size: 0.82em; opacity: 0.8;">
                         Chance: ${formatPercent(winner.chancePct)} (Weight ${winner.weight}/${Math.round(totalWeight * 100) / 100} · Range ${winner.rangeLabel})
                     </div>
                 </div>
@@ -419,7 +443,7 @@ async function executeWeightedRoll(candidates, options) {
                 ${rowsHtml}
             </div>
 
-            <div class="wdr-chat-actions" style="display: flex; gap: 6px; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(0, 0, 0, 0.12);">
+            <div class="wdr-chat-actions" style="display: flex; gap: 6px; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(128, 128, 128, 0.35);">
                 <button type="button" class="wdr-chat-btn" data-wdr-action="reroll" style="flex: 1; padding: 3px 6px; font-size: 0.85em; cursor: pointer;">
                     <i class="fas fa-redo"></i> Reroll
                 </button>

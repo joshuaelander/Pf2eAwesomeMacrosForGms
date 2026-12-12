@@ -411,7 +411,7 @@
     cursor: not-allowed;
 }
 
-/* Chat Card Buttons */
+/* Chat Card Buttons (Theme-Adaptive) */
 .wdr-chat-actions button.wdr-chat-btn {
     width: auto !important;
     flex: 1 1 0 !important;
@@ -426,12 +426,12 @@
     font-size: 0.82rem;
     border-radius: 4px;
     cursor: pointer;
-    border: 1px solid #7a7971 !important;
-    background: rgba(0, 0, 0, 0.05) !important;
-    color: #191813 !important;
+    border: 1px solid rgba(128, 128, 128, 0.45) !important;
+    background: rgba(128, 128, 128, 0.12) !important;
+    color: inherit !important;
 }
 
 .wdr-chat-actions button.wdr-chat-btn:hover {
-    background: rgba(0, 0, 0, 0.12) !important;
-    border-color: #191813 !important;
+    background: rgba(128, 128, 128, 0.24) !important;
+    border-color: currentColor !important;
 }

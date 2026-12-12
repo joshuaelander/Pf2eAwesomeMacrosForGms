@@ -273,35 +273,67 @@ export function registerSessionHeroPointsHooks() {
 }
 
 /**
- * Resolves target PC actors from controlled tokens or the active party.
+ * Extracts unique PC (`character`) actors from an iterable of actors.
+ * @param {Iterable<Actor>|null|undefined} source
+ * @returns {Actor[]}
+ */
+function uniqueCharacterActors(source) {
+    if (!source) return [];
+    const seen = new Set();
+    const result = [];
+    for (const actor of source) {
+        if (actor && actor.type === "character" && !seen.has(actor.id)) {
+            seen.add(actor.id);
+            result.push(actor);
+        }
+    }
+    return result;
+}
+
+/**
+ * Resolves target PC actors strictly from selected tokens or the active PF2e Party.
  * @returns {Actor[]}
  */
 function gatherPartyCharacters() {
     const controlled = canvas?.tokens?.controlled ?? [];
     if (controlled.length > 0) {
-        const seen = new Set();
-        const selected = [];
+        const selectedActors = [];
         for (const token of controlled) {
             const actor = token.actor;
-            if (actor && actor.type === "character" && !seen.has(actor.id)) {
-                seen.add(actor.id);
-                selected.push(actor);
+            if (!actor) continue;
+            if (actor.type === "character") {
+                selectedActors.push(actor);
+            } else if (actor.type === "party" && actor.members) {
+                selectedActors.push(...Array.from(actor.members));
             }
         }
-        if (selected.length > 0) return selected;
+        const selectedChars = uniqueCharacterActors(selectedActors);
+        if (selectedChars.length > 0) return selectedChars;
     }
 
-    if (game.actors.party?.members?.size) {
-        return Array.from(game.actors.party.members).filter((a) => a.type === "character");
+    const activeParty = game.actors.party;
+    if (activeParty?.members) {
+        return uniqueCharacterActors(Array.from(activeParty.members));
     }
 
-    let partyChars = game.actors.filter(
-        (a) => a.type === "character" && (a.system?.details?.alliance === "party" || a.alliance === "party")
-    );
-    if (partyChars.length === 0) {
-        partyChars = game.actors.filter((a) => a.type === "character" && a.hasPlayerOwner);
-    }
-    return partyChars;
+    return [];
+}
+
+/**
+ * Builds a theme-adaptive chat summary card without hardcoded text colors so dark mode works cleanly.
+ * @param {string} title
+ * @param {string[]} summaryLines
+ * @returns {string}
+ */
+function buildSessionChatCardHtml(title, summaryLines) {
+    return `
+        <div class="shpm-chat-card">
+            <strong class="shpm-chat-title">${escapeHtml(title)}</strong>
+            <ul class="shpm-chat-list">
+                ${summaryLines.join("")}
+            </ul>
+        </div>
+    `;
 }
 
 /**
@@ -331,16 +363,7 @@ async function startNewSession(actors, postToChat) {
         await ChatMessage.create({
             user: game.user.id,
             speaker: ChatMessage.getSpeaker({ alias: SESSION_HERO_POINTS_MACRO_NAME }),
-            content: `
-                <div style="font-family: 'Signika', sans-serif; border: 1px solid #7a7971; border-radius: 5px; padding: 8px; background: rgba(0, 0, 0, 0.04); color: #191813;">
-                    <strong style="display: block; border-bottom: 1px solid #b5b3a4; padding-bottom: 4px; margin-bottom: 6px;">
-                        New Session Hero Points Granted
-                    </strong>
-                    <ul style="margin: 0; padding-left: 18px; font-size: 0.9em;">
-                        ${summaryLines.join("")}
-                    </ul>
-                </div>
-            `
+            content: buildSessionChatCardHtml("New Session Hero Points Granted", summaryLines)
         });
     }
 
@@ -369,16 +392,7 @@ async function clearSessionPoints(actors, postToChat) {
         await ChatMessage.create({
             user: game.user.id,
             speaker: ChatMessage.getSpeaker({ alias: SESSION_HERO_POINTS_MACRO_NAME }),
-            content: `
-                <div style="font-family: 'Signika', sans-serif; border: 1px solid #7a7971; border-radius: 5px; padding: 8px; background: rgba(0, 0, 0, 0.04); color: #191813;">
-                    <strong style="display: block; border-bottom: 1px solid #b5b3a4; padding-bottom: 4px; margin-bottom: 6px;">
-                        Session Hero Points Cleared
-                    </strong>
-                    <ul style="margin: 0; padding-left: 18px; font-size: 0.9em;">
-                        ${summaryLines.join("")}
-                    </ul>
-                </div>
-            `
+            content: buildSessionChatCardHtml("Session Hero Points Cleared", summaryLines)
         });
     }
 
@@ -405,7 +419,7 @@ export async function openSessionHeroPointsDialog() {
 
     const actors = gatherPartyCharacters();
     if (actors.length === 0) {
-        ui.notifications.warn("No player characters found (none selected and no party members).");
+        ui.notifications.warn("No player characters found. Select PC token(s) on the canvas or add characters to your active Party.");
         return;
     }
 

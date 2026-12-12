@@ -503,6 +503,17 @@ async function restoreOriginalNpc(actor) {
         await actor.createEmbeddedDocuments("Item", foundry.utils.deepClone(snapshot.items), { keepId: true });
     }
 
+    // PF2e clamps hp.value against the pre-update max HP during _preUpdate,
+    // so re-apply the original current HP once the restored max HP is active.
+    const restoredHp = Number(snapshot.system?.attributes?.hp?.value ?? snapshot.system?.attributes?.hp?.max);
+    if (Number.isFinite(restoredHp)) {
+        const effectiveMax = Number(actor.system?.attributes?.hp?.max ?? restoredHp);
+        const targetHp = Math.max(0, Math.min(effectiveMax, restoredHp));
+        if (Number(actor.system?.attributes?.hp?.value) !== targetHp) {
+            await actor.update({ "system.attributes.hp.value": targetHp });
+        }
+    }
+
     ui.notifications.info(`Restored ${snapshot.name} to original Level ${snapshot.originalLevel}.`);
     return true;
 }
@@ -552,10 +563,16 @@ async function scaleNpcActor(sourceActor, targetLevel, options) {
     // 1. Core Actor Stats (read from _source so Elite/Weak or active conditions are never baked in)
     const oldAc = Number(srcSys?.attributes?.ac?.value ?? 10);
     const oldMaxHp = Number(srcSys?.attributes?.hp?.max ?? 10);
-    const oldCurHp = Number(srcSys?.attributes?.hp?.value ?? oldMaxHp);
+    const effectiveOldMaxHp = Number(actor.system?.attributes?.hp?.max ?? oldMaxHp);
+    const effectiveOldCurHp = Number(actor.system?.attributes?.hp?.value ?? effectiveOldMaxHp);
     const newMaxHp = computeScaledHp(oldMaxHp, oldLevel, newLevel);
-    const hpRatio = oldMaxHp > 0 ? Math.min(1, Math.max(0, oldCurHp / oldMaxHp)) : 1;
-    const newCurHp = oldCurHp >= oldMaxHp ? newMaxHp : Math.max(1, Math.round(newMaxHp * hpRatio));
+    const wasFullHp = effectiveOldCurHp >= effectiveOldMaxHp;
+    const hpRatio = effectiveOldMaxHp > 0 ? Math.min(1, Math.max(0, effectiveOldCurHp / effectiveOldMaxHp)) : 1;
+    const newCurHp = wasFullHp
+        ? newMaxHp
+        : effectiveOldCurHp <= 0
+            ? 0
+            : Math.max(1, Math.round(newMaxHp * hpRatio));
 
     const oldFort = Number(srcSys?.saves?.fortitude?.value ?? 0);
     const oldRef = Number(srcSys?.saves?.reflex?.value ?? 0);
@@ -567,7 +584,7 @@ async function scaleNpcActor(sourceActor, targetLevel, options) {
         "system.attributes.adjustment": null,
         "system.attributes.ac.value": Math.max(10, oldAc + deltas.acDelta),
         "system.attributes.hp.max": newMaxHp,
-        "system.attributes.hp.value": newCurHp,
+        "system.attributes.hp.value": Math.min(effectiveOldMaxHp, newCurHp),
         "system.saves.fortitude.value": oldFort + deltas.saveDelta,
         "system.saves.reflex.value": oldRef + deltas.saveDelta,
         "system.saves.will.value": oldWill + deltas.saveDelta
@@ -612,6 +629,18 @@ async function scaleNpcActor(sourceActor, targetLevel, options) {
     }
 
     await actor.update(actorUpdate);
+
+    // PF2e clamps hp.value against the pre-update max HP during _preUpdate,
+    // so apply the scaled current HP in a follow-up update once the new max HP is derived.
+    const effectiveNewMaxHp = Number(actor.system?.attributes?.hp?.max ?? newMaxHp);
+    const finalCurHp = wasFullHp
+        ? effectiveNewMaxHp
+        : effectiveOldCurHp <= 0
+            ? 0
+            : Math.max(1, Math.min(effectiveNewMaxHp, Math.round(effectiveNewMaxHp * hpRatio)));
+    if (Number(actor.system?.attributes?.hp?.value) !== finalCurHp) {
+        await actor.update({ "system.attributes.hp.value": finalCurHp });
+    }
 
     // 2. Embedded Items: Melee/Ranged Strikes, Lore Skills, and Action/Passive Save DCs & Damage
     const itemUpdates = [];
@@ -691,7 +720,7 @@ async function scaleNpcActor(sourceActor, targetLevel, options) {
 
         const statRows = [
             ["AC", `${oldAc} &rarr; <strong>${newAc}</strong>`],
-            ["HP", `${oldMaxHp} &rarr; <strong>${newMaxHp}</strong>`],
+            ["HP", `${effectiveOldMaxHp} &rarr; <strong>${effectiveNewMaxHp}</strong>`],
             ["Perception", `${fmtSigned(oldPerc)} &rarr; <strong>${fmtSigned(oldPerc + deltas.saveDelta)}</strong>`],
             ["Fortitude", `${fmtSigned(oldFort)} &rarr; <strong>${fmtSigned(oldFort + deltas.saveDelta)}</strong>`],
             ["Reflex", `${fmtSigned(oldRef)} &rarr; <strong>${fmtSigned(oldRef + deltas.saveDelta)}</strong>`],
@@ -712,16 +741,16 @@ async function scaleNpcActor(sourceActor, targetLevel, options) {
             .join("");
 
         const spellHtml = spellNotes.length > 0
-            ? `<div style="margin-top: 6px; padding-top: 5px; border-top: 1px solid #b5b3a4; text-align: left;"><strong>Spellcasting:</strong><ul style="margin: 2px 0 0 16px; padding: 0; text-align: left;">${spellNotes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul></div>`
+            ? `<div style="margin-top: 6px; padding-top: 5px; border-top: 1px solid rgba(128, 128, 128, 0.35); text-align: left;"><strong>Spellcasting:</strong><ul style="margin: 2px 0 0 16px; padding: 0; text-align: left;">${spellNotes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul></div>`
             : "";
 
         const content = `
-            <div style="font-family: 'Signika', sans-serif; border: 1px solid #7a7971; border-radius: 6px; padding: 8px; background: rgba(0, 0, 0, 0.04); color: #191813; text-align: left;">
-                <div style="display: flex; align-items: center; gap: 10px; border-bottom: 1px solid #b5b3a4; padding-bottom: 5px; margin-bottom: 6px;">
-                    <img src="${escapeHtml(actor.img)}" width="36" height="36" style="border-radius: 4px; border: 1px solid #7a7971; object-fit: cover; flex-shrink: 0;" />
+            <div style="border: 1px solid rgba(128, 128, 128, 0.45); border-radius: 6px; padding: 8px; background: rgba(128, 128, 128, 0.08); text-align: left;">
+                <div style="display: flex; align-items: center; gap: 10px; border-bottom: 1px solid rgba(128, 128, 128, 0.35); padding-bottom: 5px; margin-bottom: 6px;">
+                    <img src="${escapeHtml(actor.img)}" width="36" height="36" style="border-radius: 4px; border: 1px solid rgba(128, 128, 128, 0.45); object-fit: cover; flex-shrink: 0;" />
                     <div style="text-align: left;">
                         <div style="font-weight: bold; font-size: 1.05em;">${escapeHtml(actor.name)}</div>
-                        <div style="font-size: 0.82em; color: #4b4a44;">Scaled Level ${oldLevel} &rarr; <strong>Level ${newLevel}</strong></div>
+                        <div style="font-size: 0.82em; opacity: 0.8;">Scaled Level ${oldLevel} &rarr; <strong>Level ${newLevel}</strong></div>
                     </div>
                 </div>
                 <table style="width: 100%; border-collapse: collapse; margin: 0; font-size: 0.86em; line-height: 1.35; border: none; background: transparent;">
